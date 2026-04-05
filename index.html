@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SelfQuiz - 智能组卷系统</title>
+    <script src="https://cdn.jsdelivr.net/npm/vue@2.6.14/dist/vue.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+    <style>
+        /* 打印样式优化 */
+        @media print {
+            .no-print { display: none; }
+            .print-only { display: block; }
+            .page-break { page-break-after: always; }
+            body { background: white; color: black; }
+            .quiz-card { border: none !important; border-bottom: 1px solid #eee !important; margin-bottom: 20px; }
+        }
+        .quiz-card:hover .edit-overlay { opacity: 1; }
+        .edit-overlay { opacity: 0; transition: opacity 0.2s; }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+    <div id="app" class="container mx-auto px-4 py-8">
+        
+        <!-- 头部 -->
+        <header class="flex justify-between items-center mb-8 no-print">
+            <h1 class="text-3xl font-bold text-indigo-600">🧠 SelfQuiz</h1>
+            <div class="space-x-4">
+                <button @click="viewMode = 'edit'" :class="viewMode === 'edit' ? 'text-indigo-600 font-bold' : 'text-gray-500'">输入与生成</button>
+                <button @click="loadSavedQuizzes" :class="viewMode === 'list' ? 'text-indigo-600 font-bold' : 'text-gray-500'">我的题库</button>
+                <button @click="window.print()" class="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700">🖨️ 打印当前预览</button>
+            </div>
+        </header>
+
+        <!-- 编辑与生成模式 -->
+        <div v-if="viewMode === 'edit'" class="no-print">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                
+                <!-- 左侧：输入与 OCR 校准区 -->
+                <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                    <h2 class="text-xl font-semibold mb-4 flex items-center">
+                        <span class="mr-2">📝</span> 阶段一：原始素材输入
+                    </h2>
+                    <textarea 
+                        v-model="rawInput" 
+                        class="w-full h-64 p-4 border rounded-lg focus:ring-2 focus:ring-indigo-400 outline-none transition"
+                        placeholder="在此粘贴 OCR 结果、读书笔记、百科文字或手动录入题目..."
+                    ></textarea>
+                    
+                    <div class="mt-4 flex flex-wrap gap-4 items-center">
+                        <div class="flex flex-col">
+                            <label class="text-xs text-gray-400 mb-1">提示词模板</label>
+                            <select v-model="selectedTemplate" class="p-2 border rounded-lg bg-gray-50">
+                                <option v-for="t in templates" :value="t">{{ t }}</option>
+                            </select>
+                        </div>
+                        <div class="flex flex-col">
+                            <label class="text-xs text-gray-400 mb-1">AI 引擎</label>
+                            <select v-model="selectedProvider" class="p-2 border rounded-lg bg-gray-50">
+                                <option v-for="p in providers" :value="p">{{ p.toUpperCase() }}</option>
+                            </select>
+                        </div>
+                        <button 
+                            @click="generateQuiz" 
+                            :disabled="isGenerating || !rawInput"
+                            class="bg-indigo-600 text-white px-6 py-2 mt-4 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                        >
+                            {{ isGenerating ? '🚀 AI 思考中...' : '✨ 生成题目卡片' }}
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 右侧：生成的题目卡片预览 -->
+                <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                    <h2 class="text-xl font-semibold mb-4 flex items-center justify-between">
+                        <span>🃏 阶段二：可视化编辑题目</span>
+                        <span class="text-sm font-normal text-gray-400">点击内容即可直接修改</span>
+                    </h2>
+                    
+                    <div v-if="generatedQuiz.length === 0" class="flex flex-col items-center justify-center h-64 text-gray-300">
+                        <div class="text-4xl mb-2">📥</div>
+                        <p>生成的题目将出现在这里</p>
+                    </div>
+
+                    <div v-else class="space-y-4 max-h-96 overflow-y-auto pr-2">
+                        <div v-for="(q, idx) in generatedQuiz" :key="idx" class="p-4 border rounded-lg bg-indigo-50 relative group">
+                            <div class="flex justify-between mb-2">
+                                <span class="text-xs font-bold text-indigo-400 uppercase">{{ q.type }}</span>
+                                <button @click="removeCard(idx)" class="text-red-400 hover:text-red-600 text-sm">删除</button>
+                            </div>
+                            
+                            <!-- 可直接编辑的题干 -->
+                            <div contenteditable="true" @blur="q.question = $event.target.innerText" class="font-medium mb-2 outline-none focus:bg-white p-1 rounded">{{ q.question }}</div>
+                            
+                            <!-- 选择题选项 -->
+                            <div v-if="q.options" class="grid grid-cols-2 gap-2 text-sm">
+                                <div v-for="(opt, oIdx) in q.options" :key="oIdx" class="flex items-center">
+                                    <span class="mr-1 text-gray-400">{{ String.fromCharCode(65 + oIdx) }}.</span>
+                                    <div contenteditable="true" @blur="q.options[oIdx] = $event.target.innerText" class="outline-none focus:bg-white flex-1 p-1 rounded">{{ opt }}</div>
+                                </div>
+                            </div>
+                            
+                            <!-- 答案 -->
+                            <div class="mt-2 text-sm text-green-600 flex items-center">
+                                <span class="font-bold mr-2">答案:</span>
+                                <div contenteditable="true" @blur="q.answer = $event.target.innerText" class="outline-none focus:bg-white flex-1 p-1 rounded">{{ q.answer }}</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div v-if="generatedQuiz.length > 0" class="mt-6 pt-6 border-t space-y-4">
+                        <div class="flex gap-4">
+                            <div class="flex-1">
+                                <label class="text-xs text-gray-400 block mb-1">复习日期 (StudyDate)</label>
+                                <input type="date" v-model="studyDate" class="w-full p-2 border rounded">
+                            </div>
+                            <div class="flex-1">
+                                <label class="text-xs text-gray-400 block mb-1">分类 (Category)</label>
+                                <input type="text" v-model="category" class="w-full p-2 border rounded" placeholder="如：计网, 英语">
+                            </div>
+                        </div>
+                        <button @click="saveQuiz" class="w-full bg-green-600 text-white py-3 rounded-lg font-bold hover:bg-green-700 transition shadow-lg">
+                            💾 保存到我的题库
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 打印预览模式 (默认展示所有待复习题目) -->
+        <div v-if="viewMode === 'list' || viewMode === 'edit'" class="mt-12 bg-white p-8 rounded-xl shadow-lg border border-gray-200" id="print-area">
+            <div class="text-center mb-8">
+                <h2 class="text-2xl font-serif font-bold uppercase tracking-widest border-b-2 border-black inline-block pb-1">自测练习卷</h2>
+                <div class="text-sm mt-2 text-gray-500">日期: {{ studyDate }} | 分类: {{ category || '全部' }}</div>
+            </div>
+
+            <div class="space-y-8">
+                <!-- 渲染题目 -->
+                <div v-for="(quizGroup, gIdx) in displayList" :key="gIdx">
+                    <div v-for="(q, idx) in quizGroup.quiz_data" class="quiz-card pb-4">
+                        <div class="flex mb-2">
+                            <span class="font-bold mr-2">{{ idx + 1 }}.</span>
+                            <div class="flex-1">{{ q.question }}</div>
+                        </div>
+                        
+                        <div v-if="q.options" class="ml-6 grid grid-cols-2 gap-4">
+                            <div v-for="(opt, oIdx) in q.options" :key="oIdx">
+                                {{ opt.includes('.') ? opt : String.fromCharCode(65 + oIdx) + '. ' + opt }}
+                            </div>
+                        </div>
+                        
+                        <div v-if="q.type === 'qa' || q.type === 'fill'" class="ml-6 mt-2 h-12 border-b border-dashed border-gray-300"></div>
+                        
+                        <!-- 打印时默认隐藏答案，除非勾选了显示答案 -->
+                        <div class="hidden print-only text-xs text-gray-400 mt-2">答案: {{ q.answer }}</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        new Vue({
+            el: '#app',
+            data: {
+                viewMode: 'edit',
+                rawInput: '',
+                selectedTemplate: 'glossary',
+                selectedProvider: 'openai',
+                templates: [],
+                providers: [],
+                isGenerating: false,
+                generatedQuiz: [],
+                studyDate: new Date().toISOString().split('T')[0],
+                category: '',
+                savedQuizzes: [],
+                API_BASE: 'http://127.0.0.1:8000'
+            },
+            mounted() {
+                this.loadTemplates();
+                this.loadProviders();
+                this.loadSavedQuizzes();
+            },
+            computed: {
+                displayList() {
+                    if (this.viewMode === 'list') return this.savedQuizzes;
+                    return this.generatedQuiz.length > 0 ? [{quiz_data: this.generatedQuiz}] : [];
+                }
+            },
+            methods: {
+                async loadTemplates() {
+                    const res = await axios.get(`${this.API_BASE}/templates`);
+                    this.templates = res.data;
+                },
+                async loadProviders() {
+                    const res = await axios.get(`${this.API_BASE}/providers`);
+                    this.providers = res.data;
+                    if (this.providers.length > 0) this.selectedProvider = this.providers[0];
+                },
+                async generateQuiz() {
+                    this.isGenerating = true;
+                    try {
+                        const formData = new FormData();
+                        formData.append('text', this.rawInput);
+                        formData.append('template_name', this.selectedTemplate);
+                        formData.append('provider', this.selectedProvider);
+                        
+                        const res = await axios.post(`${this.API_BASE}/generate`, formData);
+                        this.generatedQuiz = res.data.quiz_data;
+                    } catch (e) {
+                        alert("生成失败，请检查后端服务和 API Key");
+                    } finally {
+                        this.isGenerating = false;
+                    }
+                },
+                async saveQuiz() {
+                    try {
+                        await axios.post(`${this.API_BASE}/quizzes`, {
+                            raw_source: this.rawInput,
+                            quiz_data: this.generatedQuiz,
+                            study_date: this.studyDate,
+                            category: this.category
+                        });
+                        alert("保存成功！");
+                        this.loadSavedQuizzes();
+                    } catch (e) {
+                        alert("保存失败");
+                    }
+                },
+                async loadSavedQuizzes() {
+                    const res = await axios.get(`${this.API_BASE}/quizzes`);
+                    this.savedQuizzes = res.data;
+                    if (this.savedQuizzes.length > 0 && !this.category) {
+                        this.viewMode = 'list';
+                    }
+                },
+                removeCard(idx) {
+                    this.generatedQuiz.splice(idx, 1);
+                }
+            }
+        });
+    </script>
+</body>
+</html>
